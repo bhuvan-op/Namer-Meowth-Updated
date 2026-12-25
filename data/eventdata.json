@@ -3347,5 +3347,109 @@
     "is_variant": false,
     "variant_of": null,
     "rarity": "Event"
+  },
+  {
+    "dex_number": 446,
+    "name": "Helper Munchlax",
+    "other_names": {
+      "🇬🇧": [
+        "Helper Munchlax",
+        "Ev Munchlax"
+      ]
+    },
+    "is_variant": false,
+    "variant_of": null,
+    "rarity": "Event"
+  },
+  {
+    "dex_number": 780,
+    "name": "Santa Drampa",
+    "other_names": {
+      "🇬🇧": [
+        "Santa Drampa",
+        "Ev Drampa"
+      ]
+    },
+    "is_variant": false,
+    "variant_of": null,
+    "rarity": "Event"
+  },
+  {
+    "dex_number": 858,
+    "name": "Sparkler Hatterene",
+    "other_names": {
+      "🇬🇧": [
+        "Sparkler Hatterene",
+        "Ev Hatterene"
+      ]
+    },
+    "is_variant": false,
+    "variant_of": null,
+    "rarity": "Event"
+  },
+  {
+    "dex_number": 358,
+    "name": "Angel Chimecho",
+    "other_names": {
+      "🇬🇧": [
+        "Angel Chimecho",
+        "Ev Chimecho"
+      ]
+    },
+    "is_variant": false,
+    "variant_of": null,
+    "rarity": "Event"
+  },
+  {
+    "dex_number": 860,
+    "name": "Helper Morgrem",
+    "other_names": {
+      "🇬🇧": [
+        "Helper Morgrem",
+        "Ev Morgrem"
+      ]
+    },
+    "is_variant": false,
+    "variant_of": null,
+    "rarity": "Event"
+  },
+  {
+    "dex_number": 204,
+    "name": "Ornament Pineco",
+    "other_names": {
+      "🇬🇧": [
+        "Ornament Pineco",
+        "Ev Pineco"
+      ]
+    },
+    "is_variant": false,
+    "variant_of": null,
+    "rarity": "Event"
+  },
+  {
+    "dex_number": 917,
+    "name": "Ribbon Tarountula",
+    "other_names": {
+      "🇬🇧": [
+        "Ribbon Tarountula",
+        "Ev Tarountula"
+      ]
+    },
+    "is_variant": false,
+    "variant_of": null,
+    "rarity": "Event"
+  },
+  {
+    "dex_number": 769,
+    "name": "Candygast",
+    "other_names": {
+      "🇬🇧": [
+        "Candygast",
+        "Ev Sandygast"
+      ]
+    },
+    "is_variant": false,
+    "variant_of": null,
+    "rarity": "Event"
   }
 ]
