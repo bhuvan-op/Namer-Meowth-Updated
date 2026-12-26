@@ -3,7 +3,9 @@
 Watches Pokétwo's "Showdown Tasks" messages (new and edited; plain text,
 classic embeds or Components V2) and replies with what is left to catch,
 a Pokétwo filter command per quest and a random list of Pokémon that count.
-A button adds the listed Pokémon to the clicker's collection for this server.
+Each quest has a button (e.g. Kanto, Grass) that adds its listed Pokémon to
+the clicker's collection for this server; another button adds all of them.
+The buttons are removed after VIEW_TIMEOUT seconds without a click.
 
 Manual fallback: `qh` (reply to a tasks message, or run it shortly after one).
 
@@ -28,7 +30,7 @@ NO_MENTIONS = discord.AllowedMentions.none()
 
 SAMPLE_SIZE = 10          # Pokémon listed per quest
 MAX_QUESTS = 10           # keeps the embed within Discord's size limits
-VIEW_TIMEOUT = 300        # seconds the Reroll button stays active
+VIEW_TIMEOUT = 20         # seconds of inactivity before the buttons are removed
 DEDUPE_CACHE_SIZE = 500   # replied-to (message_id, quests) signatures kept
 HISTORY_LIMIT = 25        # messages `qh` scans when not replying to one
 
@@ -145,25 +147,26 @@ def sample(pool: Dict[str, float], k: int) -> List[str]:
     return heapq.nlargest(k, pool, key=lambda name: random.random() ** (1 / pool[name]))
 
 
-async def build_embed(quests: Tuple[Quest, ...], pools) -> Tuple[discord.Embed, List[str]]:
-    """The reply embed and every Pokémon name it lists."""
-    picks: Dict[str, None] = {}  # ordered, and a Pokémon can fit two quests
+async def build_embed(
+    quests: Tuple[Quest, ...], pools
+) -> Tuple[discord.Embed, Dict[Tuple[str, str], List[str]]]:
+    """The reply embed and the names it lists, keyed by (kind, value)."""
+    picks: Dict[Tuple[str, str], List[str]] = {}
     embed = discord.Embed(title="📋 Quest Helper", color=EMBED_COLOR)
     for quest in quests:
         names = sample(await pools.get(quest.kind, quest.value), SAMPLE_SIZE)
-        picks.update(dict.fromkeys(names))
+        picks.setdefault((quest.kind, quest.value), []).extend(names)
         flag = f"--{quest.kind} {quest.value.lower()}"
         embed.add_field(
             name=f"{quest.title}: {quest.remaining} left ({quest.current}/{quest.total})",
             value=(
-                f"`<@{POKETWO_USER_ID}> pokedex {flag}`\n"
                 f"`<@{POKETWO_USER_ID}> pokemon {flag}`\n"
                 + (", ".join(names) or "No Pokémon found for this quest.")
             )[:1024],
             inline=False,
         )
     embed.set_footer(text="Random picks, weighted by spawn rate")
-    return embed, list(picks)
+    return embed, picks
 
 
 async def add_to_collection(db, user_id: int, guild_id: int, names: List[str]) -> str:
@@ -192,8 +195,19 @@ async def add_to_collection(db, user_id: int, guild_id: int, names: List[str]) -
 
 
 # ------------------------------------------------------------------ #
-#  Reroll button                                                       #
+#  Buttons                                                             #
 # ------------------------------------------------------------------ #
+
+class QuestButton(discord.ui.Button):
+    """Adds one quest's listed Pokémon to the clicker's collection."""
+
+    def __init__(self, key: Tuple[str, str]):
+        super().__init__(label=key[1], style=discord.ButtonStyle.secondary)
+        self.key = key
+
+    async def callback(self, interaction: discord.Interaction):
+        await self.view.add_for(interaction, list(self.view.picks.get(self.key, [])))
+
 
 class RerollView(discord.ui.View):
     def __init__(self, quests: Tuple[Quest, ...], pools):
@@ -201,7 +215,9 @@ class RerollView(discord.ui.View):
         self.quests = quests
         self.pools = pools
         self.message: Optional[discord.Message] = None
-        self.picks: List[str] = []  # what the embed currently lists
+        self.picks: Dict[Tuple[str, str], List[str]] = {}  # what the embed lists
+        for key in dict.fromkeys((q.kind, q.value) for q in quests):
+            self.add_item(QuestButton(key))
 
     async def render(self) -> discord.Embed:
         embed, self.picks = await build_embed(self.quests, self.pools)
@@ -215,9 +231,14 @@ class RerollView(discord.ui.View):
             allowed_mentions=NO_MENTIONS,
         )
 
-    @discord.ui.button(label="Add to collection", emoji="📦", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="Add all", emoji="📦", style=discord.ButtonStyle.success)
     async def collect(self, interaction: discord.Interaction, button: discord.ui.Button):
-        picks = list(self.picks)  # a Reroll during the awaits must not change these
+        # A Pokémon can fit two quests, so drop repeats.
+        await self.add_for(interaction, list(dict.fromkeys(
+            name for names in self.picks.values() for name in names)))
+
+    async def add_for(self, interaction: discord.Interaction, picks: List[str]):
+        """Add picks (copied, so a later Reroll can't change them) to the collection."""
         await interaction.response.defer(ephemeral=True, thinking=True)
         db = interaction.client.db
         try:
