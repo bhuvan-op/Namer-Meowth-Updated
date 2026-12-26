@@ -3,6 +3,7 @@
 Watches Pokétwo's "Showdown Tasks" messages (new and edited; plain text,
 classic embeds or Components V2) and replies with what is left to catch,
 a Pokétwo filter command per quest and a random list of Pokémon that count.
+A button adds the listed Pokémon to the clicker's collection for this server.
 
 Manual fallback: `qh` (reply to a tasks message, or run it shortly after one).
 
@@ -144,10 +145,13 @@ def sample(pool: Dict[str, float], k: int) -> List[str]:
     return heapq.nlargest(k, pool, key=lambda name: random.random() ** (1 / pool[name]))
 
 
-async def build_embed(quests: Tuple[Quest, ...], pools) -> discord.Embed:
+async def build_embed(quests: Tuple[Quest, ...], pools) -> Tuple[discord.Embed, List[str]]:
+    """The reply embed and every Pokémon name it lists."""
+    picks: Dict[str, None] = {}  # ordered, and a Pokémon can fit two quests
     embed = discord.Embed(title="📋 Quest Helper", color=EMBED_COLOR)
     for quest in quests:
         names = sample(await pools.get(quest.kind, quest.value), SAMPLE_SIZE)
+        picks.update(dict.fromkeys(names))
         flag = f"--{quest.kind} {quest.value.lower()}"
         embed.add_field(
             name=f"{quest.title}: {quest.remaining} left ({quest.current}/{quest.total})",
@@ -159,7 +163,32 @@ async def build_embed(quests: Tuple[Quest, ...], pools) -> discord.Embed:
             inline=False,
         )
     embed.set_footer(text="Random picks, weighted by spawn rate")
-    return embed
+    return embed, list(picks)
+
+
+async def add_to_collection(db, user_id: int, guild_id: int, names: List[str]) -> str:
+    """Add names to a collection within the server's limit. Returns the reply text."""
+    owned = await db.get_user_collection(user_id, guild_id)
+    owned_keys = {n.lower() for n in owned}
+    new = [n for n in names if n.lower() not in owned_keys]
+    if not new:
+        return "✅ All of these are already in your collection."
+
+    skipped = 0
+    limit = await db.get_collection_limit(guild_id)
+    if limit is not None:
+        available = max(0, limit - len(owned))
+        skipped = max(0, len(new) - available)
+        new = new[:available]
+        if not new:
+            return (f"❌ Your collection is already at this server's limit of **{limit}** Pokémon. "
+                    "Nothing was added.")
+
+    await db.add_pokemon_to_collection(user_id, guild_id, new)
+
+    reply = f"✅ Added {len(new)} Pokémon to your collection: {', '.join(new)}"
+    note = f"\n⚠️ {skipped} skipped: this server's collection limit is **{limit}**." if skipped else ""
+    return reply[:2000 - len(note)] + note
 
 
 # ------------------------------------------------------------------ #
@@ -172,14 +201,36 @@ class RerollView(discord.ui.View):
         self.quests = quests
         self.pools = pools
         self.message: Optional[discord.Message] = None
+        self.picks: List[str] = []  # what the embed currently lists
+
+    async def render(self) -> discord.Embed:
+        embed, self.picks = await build_embed(self.quests, self.pools)
+        return embed
 
     @discord.ui.button(label="Reroll", emoji="🎲", style=discord.ButtonStyle.primary)
     async def reroll(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.edit_message(
-            embed=await build_embed(self.quests, self.pools),
+            embed=await self.render(),
             view=self,
             allowed_mentions=NO_MENTIONS,
         )
+
+    @discord.ui.button(label="Add to collection", emoji="📦", style=discord.ButtonStyle.success)
+    async def collect(self, interaction: discord.Interaction, button: discord.ui.Button):
+        picks = list(self.picks)  # a Reroll during the awaits must not change these
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        db = interaction.client.db
+        try:
+            if interaction.guild is None:
+                text = "❌ Collections are per server, so this only works in one."
+            elif await is_role_blacklisted(db, interaction.user):
+                text = "🚫 You are blacklisted from using these commands in this server."
+            else:
+                text = await add_to_collection(db, interaction.user.id, interaction.guild.id, picks)
+        except Exception as e:
+            print(f"[QUEST] Could not add to collection for {interaction.user.id}: {e}")
+            text = "❌ Could not update your collection. Please try again."
+        await interaction.followup.send(text, ephemeral=True, allowed_mentions=NO_MENTIONS)
 
     async def on_timeout(self):
         if self.message:
@@ -205,7 +256,7 @@ class QuestHelper(commands.Cog):
     async def _reply(self, target: discord.Message, quests: Tuple[Quest, ...]):
         view = RerollView(quests, self.pools)
         view.message = await target.reply(
-            embed=await build_embed(quests, self.pools),
+            embed=await view.render(),
             view=view,
             mention_author=False,
             allowed_mentions=NO_MENTIONS,
