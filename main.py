@@ -180,6 +180,7 @@ async def on_ready():
         'cogs.eventextract',
         'cogs.organize',
         'cogs.listgen',
+        'cogs.quest_helper',
     ]
 
     try:
