@@ -35,7 +35,7 @@ class Database:
             }
 
             self.client = AsyncIOMotorClient(MONGODB_URI, **connection_config)
-            await asyncio.wait_for(self.client.admin.command('ping'), timeout=3)
+            await asyncio.wait_for(self.client.admin.command('ping'), timeout=15)
             self.db = self.client.pokemon_collector
 
             await self._create_indexes()
@@ -43,10 +43,12 @@ class Database:
             return True
 
         except asyncio.TimeoutError:
-            print("❌ Database connection timeout - features disabled")
+            print("❌ Database connection timeout")
+            self.close()
             return False
         except Exception as e:
             print(f"❌ Database connection failed: {str(e)[:100]}")
+            self.close()
             return False
 
     async def _create_indexes(self):

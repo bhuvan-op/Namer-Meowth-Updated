@@ -10,7 +10,7 @@ from discord.ext import commands
 from discord import app_commands
 from database import Database
 from predict import Prediction, LAZY_LOAD_MODELS
-from config import TOKEN, BOT_PREFIX
+from config import TOKEN, BOT_PREFIX, MONGODB_URI
 
 NO_MENTIONS = discord.AllowedMentions.none()
 
@@ -63,6 +63,7 @@ bot.http_session = None
 # Memory tracking
 bot.process = psutil.Process(os.getpid())
 bot.prediction_count = 0
+bot.startup_started = False
 
 
 async def initialize_predictor():
@@ -76,10 +77,20 @@ async def initialize_predictor():
 
 
 async def initialize_database():
-    """Initialize MongoDB connection"""
+    """Initialize MongoDB connection, retrying until it succeeds.
+
+    Cogs need a live connection, so startup waits here rather than
+    continuing with bot.db.db set to None.
+    """
     bot.db = Database()
-    success = await bot.db.connect()
-    return success
+    delay = 2
+    while not await bot.db.connect():
+        if not MONGODB_URI:
+            return False
+        print(f"🔁 Retrying database connection in {delay}s")
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 30)
+    return True
 
 
 async def initialize_http_session():
@@ -143,6 +154,11 @@ async def memory_monitor():
 
 @bot.event
 async def on_ready():
+    # Discord fires on_ready again after a reconnect; initialize only once.
+    if bot.startup_started:
+        return
+    bot.startup_started = True
+
     print(f"Logged in as {bot.user}")
     print(f"Bot prefix: {', '.join(BOT_PREFIX)}")
 
