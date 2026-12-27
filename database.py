@@ -512,6 +512,20 @@ class Database:
             self.gcache.invalidate_afk()
         return new_val
 
+    # -------------------------------------------------------------------------
+    # Quest helper opt-in (per user, stored in user_prefs)
+    # -------------------------------------------------------------------------
+    async def get_quest_helper(self, user_id: int) -> bool:
+        prefs = await self._get_user_prefs(user_id)
+        return prefs.get('quest_helper', False)
+
+    async def set_quest_helper(self, user_id: int, enabled: bool) -> None:
+        await self.db.user_prefs.update_one(
+            {"user_id": user_id},
+            {"$set": {"quest_helper": enabled}},
+            upsert=True
+        )
+
     async def set_collection_afk(self, user_id: int, afk: bool) -> None:
         """Directly set collection AFK state (used by admin force-afk)."""
         if afk:
