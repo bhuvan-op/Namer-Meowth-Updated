@@ -1,11 +1,14 @@
 """QuestHelper cog — suggests Pokémon for Pokétwo's catching quests.
 
 Watches Pokétwo's "Showdown Tasks" messages (new and edited; plain text,
-classic embeds or Components V2) and replies with what is left to catch,
+classic embeds or Components V2). If the user who asked Pokétwo for them has
+turned the helper on (`qh on`), replies with what is left to catch,
 a Pokétwo filter command per quest and a random list of Pokémon that count.
 Each quest has a button (e.g. Kanto, Grass) that adds its listed Pokémon to
 the clicker's collection for this server; another button adds all of them.
 The buttons are removed after VIEW_TIMEOUT seconds without a click.
+
+Only that user can use the buttons.
 
 Manual fallback: `qh` (reply to a tasks message, or run it shortly after one).
 
@@ -33,6 +36,7 @@ MAX_QUESTS = 10           # keeps the embed within Discord's size limits
 VIEW_TIMEOUT = 20         # seconds of inactivity before the buttons are removed
 DEDUPE_CACHE_SIZE = 500   # replied-to (message_id, quests) signatures kept
 HISTORY_LIMIT = 25        # messages `qh` scans when not replying to one
+CALLER_LIMIT = 10         # messages searched for the command Pokétwo answered
 
 
 # ------------------------------------------------------------------ #
@@ -69,6 +73,37 @@ _QUEST_RES = {
         re.IGNORECASE,
     ),
 }
+
+
+# "@Pokétwo event", "p2 ev quests", "p!event" ...
+_INVOCATION_RE = re.compile(
+    rf"^\s*(?:<@!?{POKETWO_USER_ID}>|p2|p!)\s*.*?(?:\b|(?<=p2)|(?<=p!))(?:ev|event|events|quest|quests|showdown|tasks)\b",
+    re.IGNORECASE,
+)
+
+
+async def find_caller(message: discord.Message) -> Optional[int]:
+    """ID of the user whose command Pokétwo answered with this message."""
+    interaction = message.interaction_metadata
+    if interaction:
+        return interaction.user.id
+
+    try:
+        reference = message.reference
+        if reference and reference.message_id:
+            command = reference.resolved
+            if not isinstance(command, discord.Message):
+                command = await message.channel.fetch_message(reference.message_id)
+            if not command.author.bot:
+                return command.author.id
+
+        # Not a reply: take the closest Pokétwo event command above it.
+        async for command in message.channel.history(limit=CALLER_LIMIT, before=message):
+            if not command.author.bot and _INVOCATION_RE.search(command.content):
+                return command.author.id
+    except discord.HTTPException:
+        pass
+    return None
 
 
 def message_text(message: discord.Message) -> str:
@@ -210,14 +245,25 @@ class QuestButton(discord.ui.Button):
 
 
 class RerollView(discord.ui.View):
-    def __init__(self, quests: Tuple[Quest, ...], pools):
+    def __init__(self, quests: Tuple[Quest, ...], pools, owner_id: int):
         super().__init__(timeout=VIEW_TIMEOUT)
+        self.owner_id = owner_id
         self.quests = quests
         self.pools = pools
         self.message: Optional[discord.Message] = None
         self.picks: Dict[Tuple[str, str], List[str]] = {}  # what the embed lists
         for key in dict.fromkeys((q.kind, q.value) for q in quests):
             self.add_item(QuestButton(key))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.owner_id:
+            return True
+        await interaction.response.send_message(
+            f"❌ Only <@{self.owner_id}> can use these buttons.",
+            ephemeral=True,
+            allowed_mentions=NO_MENTIONS,
+        )
+        return False
 
     async def render(self) -> discord.Embed:
         embed, self.picks = await build_embed(self.quests, self.pools)
@@ -274,8 +320,18 @@ class QuestHelper(commands.Cog):
         self.pools = CsvPoolProvider()
         self._seen: "OrderedDict[Tuple[int, tuple], None]" = OrderedDict()
 
-    async def _reply(self, target: discord.Message, quests: Tuple[Quest, ...]):
-        view = RerollView(quests, self.pools)
+    async def _enabled(self, user_id: int) -> bool:
+        db = self.bot.db
+        if db is None:
+            return False
+        try:
+            return await db.get_quest_helper(user_id)
+        except Exception as e:
+            print(f"[QUEST] Could not read the setting for {user_id}: {e}")
+            return False
+
+    async def _reply(self, target: discord.Message, quests: Tuple[Quest, ...], owner_id: int):
+        view = RerollView(quests, self.pools, owner_id)
         view.message = await target.reply(
             embed=await view.render(),
             view=view,
@@ -299,8 +355,13 @@ class QuestHelper(commands.Cog):
         if len(self._seen) > DEDUPE_CACHE_SIZE:
             self._seen.popitem(last=False)
 
+        caller = await find_caller(message)
+        if caller is None or not await self._enabled(caller):
+            self._seen.pop(signature, None)  # they may turn it on later
+            return
+
         try:
-            await self._reply(message, quests)
+            await self._reply(message, quests, caller)
         except discord.HTTPException as e:
             self._seen.pop(signature, None)
             print(f"[QUEST] Could not reply to {message.id}: {e}")
@@ -316,14 +377,35 @@ class QuestHelper(commands.Cog):
         await self._auto_reply(payload.message)
 
     @commands.command(name="qh", aliases=["questhelper"])
-    async def quest_helper(self, ctx: commands.Context):
+    async def quest_helper(self, ctx: commands.Context, mode: str = ""):
         """Suggest Pokémon for your unfinished catching quests.
 
-        Reply to Pokétwo's Showdown Tasks message, or run it right after one.
+        `qh on` / `qh off` turns the automatic helper on or off for you.
+        With it on, `qh` replying to (or right after) your Showdown Tasks
+        message shows the helper again.
         """
         if ctx.guild and await is_role_blacklisted(self.bot.db, ctx.author):
             await ctx.reply(
                 "🚫 You are blacklisted from using these commands in this server.",
+                mention_author=False,
+                allowed_mentions=NO_MENTIONS,
+            )
+            return
+
+        mode = mode.lower()
+        if mode in ("on", "off"):
+            text = f"✅ Quest helper turned **{mode}** for you."
+            try:
+                await self.bot.db.set_quest_helper(ctx.author.id, mode == "on")
+            except Exception as e:
+                print(f"[QUEST] Could not save the setting for {ctx.author.id}: {e}")
+                text = "❌ Could not save your setting. Please try again."
+            await ctx.reply(text, mention_author=False, allowed_mentions=NO_MENTIONS)
+            return
+
+        if not await self._enabled(ctx.author.id):
+            await ctx.reply(
+                f"❌ Quest helper is off for you. Turn it on with `{ctx.clean_prefix}qh on`.",
                 mention_author=False,
                 allowed_mentions=NO_MENTIONS,
             )
@@ -338,7 +420,15 @@ class QuestHelper(commands.Cog):
                 allowed_mentions=NO_MENTIONS,
             )
             return
-        await self._reply(target, quests)
+        caller = await find_caller(target)
+        if caller is not None and caller != ctx.author.id:
+            await ctx.reply(
+                "❌ Those are someone else's quests.",
+                mention_author=False,
+                allowed_mentions=NO_MENTIONS,
+            )
+            return
+        await self._reply(target, quests, ctx.author.id)
 
     async def _find_tasks(self, ctx: commands.Context):
         """The replied-to tasks message, else the newest one in the channel."""
