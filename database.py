@@ -93,6 +93,9 @@ class Database:
             # Unified user prefs AFK (type/region AFK stored in a single user_prefs collection)
             await self.db.user_prefs.create_index("user_id", unique=True)
 
+            # Quest helper lists
+            await self.db.quest_lists.create_index("user_id", unique=True)
+
             # Organize templates — reusable spot layouts, per-guild
             await self.db.organize_templates.create_index([("guild_id", 1), ("name_lower", 1)], unique=True)
 
@@ -523,6 +526,25 @@ class Database:
         await self.db.user_prefs.update_one(
             {"user_id": user_id},
             {"$set": {"quest_helper": enabled}},
+            upsert=True
+        )
+
+    # -------------------------------------------------------------------------
+    # Quest helper lists (one per user, across servers)
+    #   {user_id, quests: [{kind, value, current, total, names}],
+    #    added: {"<guild_id>": [names the helper put in that collection]}}
+    # -------------------------------------------------------------------------
+    async def get_quest_list(self, user_id: int) -> dict:
+        doc = await self.db.quest_lists.find_one({"user_id": user_id}) or {}
+        return {"quests": doc.get("quests", []), "added": doc.get("added", {})}
+
+    async def save_quest_list(self, user_id: int, state: dict) -> None:
+        if not state["quests"] and not state["added"]:
+            await self.db.quest_lists.delete_one({"user_id": user_id})
+            return
+        await self.db.quest_lists.update_one(
+            {"user_id": user_id},
+            {"$set": {"quests": state["quests"], "added": state["added"]}},
             upsert=True
         )
 
