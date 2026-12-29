@@ -1,6 +1,7 @@
 """QuestHelper cog — keeps your collection matched to Pokétwo's catching quests.
 
-For users who turned it on (`qh on`):
+For users who turned it on (`qh on`), reading tasks messages only while they
+are fresh (reply with `qh` to read an older one):
 
 * Showdown Tasks message: each new region/type quest gets a random list of
   Pokémon, which is added to the user's collection for that server. The list
@@ -38,6 +39,7 @@ MAX_QUESTS = 10           # keeps the embed within Discord's size limits
 VIEW_TIMEOUT = 20         # seconds of inactivity before the buttons are removed
 DEDUPE_CACHE_SIZE = 500   # replied-to (message_id, quests) signatures kept
 CALLER_LIMIT = 10         # messages searched for the command Pokétwo answered
+MAX_TASKS_AGE = 5         # seconds; older tasks messages are not read automatically
 
 
 # ------------------------------------------------------------------ #
@@ -421,6 +423,9 @@ class QuestHelper(commands.Cog):
         return True
 
     async def _handle_tasks(self, message: discord.Message):
+        # Pokétwo can edit a tasks message minutes after it was asked for.
+        if (discord.utils.utcnow() - message.created_at).total_seconds() > MAX_TASKS_AGE:
+            return
         text = message_text(message)
         if not _HEADER_RE.search(text):
             return
