@@ -3,7 +3,7 @@
 For users who turned it on (`qh on`), reading tasks messages only while they
 are fresh (reply with `qh` to read an older one):
 
-* Showdown Tasks message: each new region/type quest gets a random list of
+* Showdown Tasks message: each new region/type/gender quest gets a random list of
   Pokémon, which is added to the user's collection for that server. The list
   stays the same on later `ev q` runs; only Reroll changes it.
 * "You completed task …": that quest's Pokémon are removed again.
@@ -48,8 +48,8 @@ MAX_TASKS_AGE = 5         # seconds; older tasks messages are not read automatic
 
 @dataclass(frozen=True)
 class Quest:
-    kind: str      # "region" or "type"
-    value: str     # "Unova", "Dark", ...
+    kind: str      # "region", "type" or "gender"
+    value: str     # "Unova", "Dark", "Male", "Female", "Unknown", ...
     current: int
     total: int
 
@@ -59,7 +59,8 @@ class Quest:
 
     @property
     def title(self) -> str:
-        return f"{self.value} region" if self.kind == "region" else f"{self.value}-type"
+        suffix = {"region": " region", "type": "-type", "gender": " gender"}
+        return self.value + suffix[self.kind]
 
 
 _HEADER_RE = re.compile(r"showdown\s+tasks", re.IGNORECASE)
@@ -69,6 +70,11 @@ _PROGRESS = r"\s*\(\s*(?P<current>[\d,]+)\s*/\s*(?P<total>[\d,]+)\s*\)"
 _TASKS = {
     "region": r"catch\s+(?P<total_asked>[\d,]+)\s+pok[eé]mon\s+from\s+the\s+(?P<value>[A-Za-z]+)\s+region",
     "type": r"catch\s+(?P<total_asked>[\d,]+)\s+(?P<value>[A-Za-z]+)[\s-]+type\s+pok[eé]mon",
+    # Accepts "male pokémon", "female gender pokémon", "pokémon of unknown gender", ...
+    "gender": (
+        r"catch\s+(?P<total_asked>[\d,]+)\s+(?:pok[eé]mon\s+(?:of|with)\s+(?:(?:the|an?)\s+)?)?"
+        r"(?P<value>male|female|unknown|genderless)(?:[\s-]+gender(?:ed)?)?(?:[\s-]+pok[eé]mon)?"
+    ),
 }
 _QUEST_RES = {kind: re.compile(task + _PROGRESS, re.IGNORECASE) for kind, task in _TASKS.items()}
 _DONE_RES = {
@@ -120,6 +126,12 @@ async def find_caller(message: discord.Message) -> Optional[int]:
     return None
 
 
+def quest_value(word: str) -> str:
+    """The stored spelling of a region, type or gender."""
+    word = word.capitalize()
+    return "Unknown" if word == "Genderless" else word
+
+
 def message_text(message: discord.Message) -> str:
     """All readable text of a message: content, embeds and components."""
     parts = [message.content or ""]
@@ -132,7 +144,7 @@ def message_text(message: discord.Message) -> str:
 
 
 def parse_quests(text: str) -> Tuple[Quest, ...]:
-    """Unfinished region/type catching quests in a Showdown Tasks message."""
+    """Unfinished region/type/gender catching quests in a Showdown Tasks message."""
     if not _HEADER_RE.search(text):
         return ()
 
@@ -148,7 +160,7 @@ def parse_quests(text: str) -> Tuple[Quest, ...]:
             current = int(match["current"].replace(",", ""))
             total = int(match["total"].replace(",", ""))
             if current < total:
-                quests.append(Quest(kind, match["value"].capitalize(), current, total))
+                quests.append(Quest(kind, quest_value(match["value"]), current, total))
             break
     return tuple(quests[:MAX_QUESTS])
 
@@ -165,7 +177,8 @@ class CsvPoolProvider:
     """
 
     def __init__(self, types_path: str = "data/typeandregions.csv",
-                 spawn_path: str = "data/spawnrate.csv"):
+                 spawn_path: str = "data/spawnrate.csv",
+                 genders_path: str = "data/genders.csv"):
         # name -> spawn chance. Names missing here (events, megas) can't be
         # caught in the wild, so they never enter a pool.
         weights: Dict[str, float] = {}
@@ -176,13 +189,18 @@ class CsvPoolProvider:
 
         rare = {p["name"] for p in load_pokemon_data() if is_rare_pokemon(p)}
 
+        # Species that only ever have one gender, so every catch of one counts.
+        with open(genders_path, newline="", encoding="utf-8") as f:
+            genders = {row["dex_number"]: row["gender"] for row in csv.DictReader(f)}
+
         self._pools: Dict[Tuple[str, str], Dict[str, float]] = {}
         with open(types_path, newline="", encoding="utf-8") as f:
             for row in csv.DictReader(f):
                 name = row["name"].strip()
                 if name not in weights or name in rare:
                     continue
-                keys = [("region", row["region"]), ("type", row["type1"]), ("type", row["type2"])]
+                keys = [("region", row["region"]), ("type", row["type1"]), ("type", row["type2"]),
+                        ("gender", genders.get(row["dex_number"]))]
                 for kind, value in keys:
                     if value:
                         pool = self._pools.setdefault((kind, value.strip().lower()), {})
@@ -203,10 +221,11 @@ def build_embed(quests: List[dict], note: str = "") -> discord.Embed:
     for data in quests:
         quest = Quest(data["kind"], data["value"], data["current"], data["total"])
         flag = f"--{quest.kind} {quest.value.lower()}"
+        command = f"`<@{POKETWO_USER_ID}> pokemon {flag}`\n" if quest.kind != "gender" else ""
         embed.add_field(
             name=f"{quest.title}: {quest.remaining} left ({quest.current}/{quest.total})",
             value=(
-                f"`<@{POKETWO_USER_ID}> pokemon {flag}`\n"
+                command
                 + (", ".join(data["names"]) or "No Pokémon found for this quest.")
             )[:1024],
             inline=False,
@@ -408,7 +427,7 @@ class QuestHelper(commands.Cog):
             for kind, pattern in _DONE_RES.items():
                 match = pattern.search(text)
                 if match:
-                    done = (kind, match["value"].capitalize(), int(match["total_asked"].replace(",", "")))
+                    done = (kind, quest_value(match["value"]), int(match["total_asked"].replace(",", "")))
                     break
             if done is None:
                 return False
@@ -524,7 +543,7 @@ class QuestHelper(commands.Cog):
             note = "Your saved list"
 
         if not quests:
-            await say("❌ No unfinished region or type quests saved. Run Pokétwo's `ev q`.")
+            await say("❌ No unfinished region, type or gender quests saved. Run Pokétwo's `ev q`.")
             return
         await self._reply(ctx.message, user_id, quests, note)
 
